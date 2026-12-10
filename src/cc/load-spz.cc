@@ -82,22 +82,26 @@ bool checkSizes(const GaussianCloud &g) {
   CHECK_GE(g.numPoints, 0);
   CHECK_GE(g.shDegree, 0);
   CHECK_LE(g.shDegree, SH_MAX_DEGREE);
-  CHECK_EQ(g.positions.size(), g.numPoints * 3);
-  CHECK_EQ(g.scales.size(), g.numPoints * 3);
-  CHECK_EQ(g.rotations.size(), g.numPoints * 4);
-  CHECK_EQ(g.alphas.size(), g.numPoints);
-  CHECK_EQ(g.colors.size(), g.numPoints * 3);
-  CHECK_EQ(g.sh.size(), g.numPoints * dimForDegree(g.shDegree) * 3);
+  // size_t so numPoints * shDim * 3 doesn't overflow int32 above ~47.7M points at SH degree 3.
+  const size_t numPointsSizeT = static_cast<size_t>(g.numPoints);
+  CHECK_EQ(g.positions.size(), numPointsSizeT * 3);
+  CHECK_EQ(g.scales.size(), numPointsSizeT * 3);
+  CHECK_EQ(g.rotations.size(), numPointsSizeT * 4);
+  CHECK_EQ(g.alphas.size(), numPointsSizeT);
+  CHECK_EQ(g.colors.size(), numPointsSizeT * 3);
+  CHECK_EQ(g.sh.size(), numPointsSizeT * dimForDegree(g.shDegree) * 3);
   return true;
 }
 
 bool checkSizes(const PackedGaussians &packed, int32_t numPoints, int32_t shDim, bool usesFloat16) {
-  CHECK_EQ(packed.positions.size(), numPoints * 3 * (usesFloat16 ? 2 : 3));
-  CHECK_EQ(packed.scales.size(), numPoints * 3);
-  CHECK_EQ(packed.rotations.size(), numPoints * (packed.usesQuaternionSmallestThree ? 4 : 3));
-  CHECK_EQ(packed.alphas.size(), numPoints);
-  CHECK_EQ(packed.colors.size(), numPoints * 3);
-  CHECK_EQ(packed.sh.size(), numPoints * shDim * 3);
+  CHECK_GE(numPoints, 0);
+  const size_t numPointsSizeT = static_cast<size_t>(numPoints);
+  CHECK_EQ(packed.positions.size(), numPointsSizeT * 3 * (usesFloat16 ? 2 : 3));
+  CHECK_EQ(packed.scales.size(), numPointsSizeT * 3);
+  CHECK_EQ(packed.rotations.size(), numPointsSizeT * (packed.usesQuaternionSmallestThree ? 4 : 3));
+  CHECK_EQ(packed.alphas.size(), numPointsSizeT);
+  CHECK_EQ(packed.colors.size(), numPointsSizeT * 3);
+  CHECK_EQ(packed.sh.size(), numPointsSizeT * shDim * 3);
   return true;
 }
 
@@ -310,6 +314,7 @@ PackedGaussians packGaussians(const GaussianCloud &g, const PackOptions &o) {
   }
 
   const int32_t numPoints = g.numPoints;
+  const size_t numPointsSizeT = static_cast<size_t>(numPoints);
   const int32_t shDim = dimForDegree(g.shDegree);
   if (o.version < 3 && g.shDegree > 3) {
     SpzLog("[SPZ WARNING] SPZ with SH degrees %d will not be loadable in a legacy loader of version %d",
@@ -336,12 +341,12 @@ PackedGaussians packGaussians(const GaussianCloud &g, const PackOptions &o) {
   // support it.
   packed.usesQuaternionSmallestThree = o.version >= MIN_SMALLEST_THREE_QUATERNIONS_VERSION;
 
-  packed.rotations.resize(numPoints * (packed.usesQuaternionSmallestThree ? 4 : 3));
-  packed.positions.resize(numPoints * 3 * 3);
-  packed.scales.resize(numPoints * 3);
-  packed.alphas.resize(numPoints);
-  packed.colors.resize(numPoints * 3);
-  packed.sh.resize(numPoints * shDim * 3);
+  packed.rotations.resize(numPointsSizeT * (packed.usesQuaternionSmallestThree ? 4 : 3));
+  packed.positions.resize(numPointsSizeT * 3 * 3);
+  packed.scales.resize(numPointsSizeT * 3);
+  packed.alphas.resize(numPointsSizeT);
+  packed.colors.resize(numPointsSizeT * 3);
+  packed.sh.resize(numPointsSizeT * shDim * 3);
 
 #ifdef SPZ_BUILD_EXTENSIONS
   packed.extensions = convertExtensionCoordinates(g.extensions, c);
@@ -366,7 +371,7 @@ PackedGaussians packGaussians(const GaussianCloud &g, const PackOptions &o) {
     }
   }
 
-  for (size_t i = 0; i < numPoints * 3; i++) {
+  for (size_t i = 0; i < numPointsSizeT * 3; i++) {
     packed.scales[i] = toUint8((g.scales[i] + 10.0f) * 16.0f);
   }
 
@@ -387,7 +392,7 @@ PackedGaussians packGaussians(const GaussianCloud &g, const PackOptions &o) {
     packed.alphas[i] = toUint8(sigmoid(g.alphas[i]) * 255.0f);
   }
 
-  for (size_t i = 0; i < numPoints * 3; i++) {
+  for (size_t i = 0; i < numPointsSizeT * 3; i++) {
     // Convert SH DC component to wide RGB (allowing values that are a bit above 1 and below 0).
     packed.colors[i] = toUint8(g.colors[i] * (colorScale * 255.0f) + (0.5f * 255.0f));
   }
@@ -398,9 +403,9 @@ PackedGaussians packGaussians(const GaussianCloud &g, const PackOptions &o) {
     // Note: Unpacking doesn't need these bits since g-unzipping fills zero bits automatically.
     const uint8_t sh1Bits = o.sh1Bits;
     const uint8_t shRestBits = o.shRestBits;
-    const int32_t shPerPoint = dimForDegree(g.shDegree) * 3;
+    const size_t shPerPoint = static_cast<size_t>(shDim) * 3;
     std::array<float, 24> bufSh = {};
-    for (size_t i = 0; i < numPoints * shPerPoint; i += shPerPoint) {
+    for (size_t i = 0; i < numPointsSizeT * shPerPoint; i += shPerPoint) {
       for (size_t channel = 0; channel < 3; channel++) {
         for (size_t k = 0; k < static_cast<size_t>(shDim); ++k) {
           bufSh[k] = g.sh[i + k * 3 + channel];
@@ -492,19 +497,20 @@ UnpackedGaussian PackedGaussian::unpack(
 
 PackedGaussian PackedGaussians::at(int32_t i) const {
   PackedGaussian result;
-  int32_t positionBytes = usesFloat16() ? 6 : 9;
-  int32_t start3 = i * 3;
-  const auto *p = &positions[i * positionBytes];
+  const size_t idx = static_cast<size_t>(i);
+  const size_t positionBytes = usesFloat16() ? 6 : 9;
+  const size_t start3 = idx * 3;
+  const auto *p = &positions[idx * positionBytes];
   std::copy(p, p + positionBytes, result.position.data());
   std::copy(&scales[start3], &scales[start3] + 3, result.scale.data());
-  int32_t rotationBytes = usesQuaternionSmallestThree ? 4 : 3;
-  const auto& r = &rotations[i * rotationBytes];
+  const size_t rotationBytes = usesQuaternionSmallestThree ? 4 : 3;
+  const auto& r = &rotations[idx * rotationBytes];
   std::copy(r, r + rotationBytes, result.rotation.data());
   std::copy(&colors[start3], &colors[start3] + 3, result.color.data());
   result.alpha = alphas[i];
 
   int32_t shDim = dimForDegree(shDegree);
-  const auto *sh = &this->sh[i * shDim * 3];
+  const auto *sh = &this->sh[idx * shDim * 3];
   for (int32_t j = 0; j < shDim; ++j, sh += 3) {
     result.shR[j] = sh[0];
     result.shG[j] = sh[1];
@@ -523,10 +529,13 @@ UnpackedGaussian PackedGaussians::unpack(int32_t i, const CoordinateConverter &c
   return at(i).unpack(usesFloat16(), usesQuaternionSmallestThree, fractionalBits, c);
 }
 
-bool PackedGaussians::usesFloat16() const { return positions.size() == numPoints * 3 * 2; }
+bool PackedGaussians::usesFloat16() const {
+  return positions.size() == static_cast<size_t>(numPoints) * 3 * 2;
+}
 
 GaussianCloud unpackGaussians(const PackedGaussians &packed, const UnpackOptions &o) {
   const int32_t numPoints = packed.numPoints;
+  const size_t numPointsSizeT = static_cast<size_t>(numPoints);
   const int32_t shDim = dimForDegree(packed.shDegree);
   const bool usesFloat16 = packed.usesFloat16();
   const bool usesQuaternionSmallestThree = packed.usesQuaternionSmallestThree;
@@ -547,23 +556,23 @@ GaussianCloud unpackGaussians(const PackedGaussians &packed, const UnpackOptions
   result.extensions = packed.extensions;
 #endif
 
-  result.positions.resize(numPoints * 3);
-  result.scales.resize(numPoints * 3);
-  result.rotations.resize(numPoints * 4);
-  result.alphas.resize(numPoints);
-  result.colors.resize(numPoints * 3);
-  result.sh.resize(numPoints * shDim * 3);
+  result.positions.resize(numPointsSizeT * 3);
+  result.scales.resize(numPointsSizeT * 3);
+  result.rotations.resize(numPointsSizeT * 4);
+  result.alphas.resize(numPointsSizeT);
+  result.colors.resize(numPointsSizeT * 3);
+  result.sh.resize(numPointsSizeT * shDim * 3);
 
   if (usesFloat16) {
     // Decode legacy float16 format. We can remove this at some point as it was never released.
     const auto *halfData = reinterpret_cast<const Half *>(packed.positions.data());
-    for (size_t i = 0; i < numPoints * 3; i++) {
+    for (size_t i = 0; i < numPointsSizeT * 3; i++) {
       result.positions[i] = halfToFloat(halfData[i]);
     }
   } else {
     // Decode 24-bit fixed point coordinates
     float scale = 1.0 / (1 << packed.fractionalBits);
-    for (size_t i = 0; i < numPoints * 3; i++) {
+    for (size_t i = 0; i < numPointsSizeT * 3; i++) {
       int32_t fixed32 = packed.positions[i * 3 + 0];
       fixed32 |= packed.positions[i * 3 + 1] << 8;
       fixed32 |= packed.positions[i * 3 + 2] << 16;
@@ -572,7 +581,7 @@ GaussianCloud unpackGaussians(const PackedGaussians &packed, const UnpackOptions
     }
   }
 
-  for (size_t i = 0; i < numPoints * 3; i++) {
+  for (size_t i = 0; i < numPointsSizeT * 3; i++) {
     result.scales[i] = packed.scales[i] / 16.0f - 10.0f;
   }
 
@@ -588,7 +597,7 @@ GaussianCloud unpackGaussians(const PackedGaussians &packed, const UnpackOptions
     result.alphas[i] = invSigmoid(packed.alphas[i] / 255.0f);
   }
 
-  for (size_t i = 0; i < numPoints * 3; i++) {
+  for (size_t i = 0; i < numPointsSizeT * 3; i++) {
     result.colors[i] = ((packed.colors[i] / 255.0f) - 0.5f) / colorScale;
   }
 
@@ -843,6 +852,7 @@ PackedGaussians deserializePackedGaussians(std::istream &in) {
   );
 
   const int32_t numPoints = header.numPoints;
+  const size_t numPointsSizeT = static_cast<size_t>(numPoints);
   const int32_t shDim = dimForDegree(header.shDegree);
   const bool usesFloat16 = header.version == 1;
   const bool usesQuaternionSmallestThree = header.version >= MIN_SMALLEST_THREE_QUATERNIONS_VERSION;
@@ -854,13 +864,13 @@ PackedGaussians deserializePackedGaussians(std::istream &in) {
   result.shDegree = header.shDegree;
   result.fractionalBits = header.fractionalBits;
   result.antialiased = (header.flags & FlagAntialiased) != 0;
-  result.positions.resize(numPoints * 3 * (usesFloat16 ? 2 : 3));
-  result.scales.resize(numPoints * 3);
+  result.positions.resize(numPointsSizeT * 3 * (usesFloat16 ? 2 : 3));
+  result.scales.resize(numPointsSizeT * 3);
   result.usesQuaternionSmallestThree = usesQuaternionSmallestThree;
-  result.rotations.resize(numPoints * (usesQuaternionSmallestThree ? 4 : 3));
-  result.alphas.resize(numPoints);
-  result.colors.resize(numPoints * 3);
-  result.sh.resize(numPoints * shDim * 3);
+  result.rotations.resize(numPointsSizeT * (usesQuaternionSmallestThree ? 4 : 3));
+  result.alphas.resize(numPointsSizeT);
+  result.colors.resize(numPointsSizeT * 3);
+  result.sh.resize(numPointsSizeT * shDim * 3);
   in.read(reinterpret_cast<char *>(result.positions.data()), countBytes(result.positions));
   in.read(reinterpret_cast<char *>(result.alphas.data()), countBytes(result.alphas));
   in.read(reinterpret_cast<char *>(result.colors.data()), countBytes(result.colors));
@@ -1351,11 +1361,12 @@ GaussianCloud loadSplatFromPly(const std::string &filename, const UnpackOptions 
 
   result.numPoints = numPoints;
   result.shDegree = degreeForDim(shDim);
-  result.positions.reserve(numPoints * 3);
-  result.scales.reserve(numPoints * 3);
-  result.rotations.reserve(numPoints * 4);
-  result.alphas.reserve(numPoints * 1);
-  result.colors.reserve(numPoints * 3);
+  const size_t numPointsSizeT = static_cast<size_t>(numPoints);
+  result.positions.reserve(numPointsSizeT * 3);
+  result.scales.reserve(numPointsSizeT * 3);
+  result.rotations.reserve(numPointsSizeT * 4);
+  result.alphas.reserve(numPointsSizeT);
+  result.colors.reserve(numPointsSizeT * 3);
   for (size_t i = 0; i < values.size(); i += fields.size()) {
     for (int32_t j = 0; j < positionIdx.size(); j++) {
       result.positions.push_back(values[i + positionIdx[j]]);
