@@ -78,8 +78,18 @@ size_t countBytes(std::vector<T> vec) {
 #define CHECK_LE(x, y) CHECK((x) <= (y))
 #define CHECK_EQ(x, y) CHECK((x) == (y))
 
+// True if every buffer size derived from numPoints fits in size_t. Always true for int32 counts on
+// 64-bit targets; on 32-bit ones (wasm32) it rejects counts whose largest buffer size would wrap.
+bool numPointsFitsSizeT(int64_t numPoints, int32_t shDegree) {
+  // Most elements any buffer holds per point: 9 packed position bytes, or SH coeffs * 3 channels.
+  const uint64_t perPoint =
+      std::max<uint64_t>(9, static_cast<uint64_t>(dimForDegree(shDegree)) * 3);
+  return numPoints >= 0 &&
+         static_cast<uint64_t>(numPoints) <= std::numeric_limits<size_t>::max() / perPoint;
+}
+
 bool checkSizes(const GaussianCloud &g) {
-  CHECK_GE(g.numPoints, 0);
+  CHECK(numPointsFitsSizeT(g.numPoints, g.shDegree));
   CHECK_GE(g.shDegree, 0);
   CHECK_LE(g.shDegree, SH_MAX_DEGREE);
   // size_t so numPoints * shDim * 3 doesn't overflow int32 above ~47.7M points at SH degree 3.
@@ -94,7 +104,7 @@ bool checkSizes(const GaussianCloud &g) {
 }
 
 bool checkSizes(const PackedGaussians &packed, int32_t numPoints, int32_t shDim, bool usesFloat16) {
-  CHECK_GE(numPoints, 0);
+  CHECK(numPointsFitsSizeT(numPoints, packed.shDegree));
   const size_t numPointsSizeT = static_cast<size_t>(numPoints);
   CHECK_EQ(packed.positions.size(), numPointsSizeT * 3 * (usesFloat16 ? 2 : 3));
   CHECK_EQ(packed.scales.size(), numPointsSizeT * 3);
@@ -832,6 +842,7 @@ PackedGaussians deserializePackedGaussians(std::istream &in) {
   // fails (remaining == 0), in which case the ratio check is skipped.
   if (header.numPoints == 0 ||
       header.numPoints > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+      !numPointsFitsSizeT(header.numPoints, header.shDegree) ||
       (remaining > 0 &&
        static_cast<size_t>(header.numPoints) > remaining / kMinBytesPerPoint)) {
     SpzLog("[SPZ ERROR] deserializePackedGaussians: invalid point count: %u", header.numPoints);
@@ -1049,6 +1060,7 @@ PackedGaussians loadSpzPacked(const uint8_t *data, size_t size, const UnpackOpti
     // 32-bit targets.
     if (header.numPoints == 0 ||
         header.numPoints > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        !numPointsFitsSizeT(header.numPoints, header.shDegree) ||
         static_cast<uint64_t>(header.numPoints) >
           (static_cast<uint64_t>(size) * kMaxCompressionRatio) / kMinBytesPerPoint) {
       SpzLog("[SPZ ERROR] loadSpzPacked: invalid point count: %u (file size %zu)",
@@ -1179,7 +1191,7 @@ GaussianCloud loadSplatFromPly(const std::string &filename, const UnpackOptions 
     return {};
   }
   int32_t numPoints = std::stoi(line.substr(std::strlen("element vertex ")));
-  if (numPoints <= 0) {
+  if (numPoints <= 0 || !numPointsFitsSizeT(numPoints, 0)) {
     SpzLog("[SPZ ERROR] %s: invalid vertex count: %d", filename.c_str(), numPoints);
     in.close();
     return {};
@@ -1334,7 +1346,12 @@ GaussianCloud loadSplatFromPly(const std::string &filename, const UnpackOptions 
   }
   const int32_t shDim = static_cast<int>(shIdx.size() / 3);
 
-  std::vector<float> values(numPoints * fields.size());
+  if (fields.size() > std::numeric_limits<size_t>::max() / static_cast<size_t>(numPoints)) {
+    SpzLog("[SPZ ERROR] %s: too many vertex values", filename.c_str());
+    in.close();
+    return {};
+  }
+  std::vector<float> values(static_cast<size_t>(numPoints) * fields.size());
   in.read(reinterpret_cast<char *>(values.data()), values.size() * sizeof(float));
   if (!in.good()) {
     SpzLog("[SPZ ERROR] Unable to load data from: %s", filename.c_str());
