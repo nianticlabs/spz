@@ -55,6 +55,7 @@ enum class SpzExtensionType : uint32_t {
   SPZ_ADOBE_coordinate_system = 0xADBE0003u,
   SPZ_NIANTIC_georeference = 0x4E530001u,
   SPZ_NIANTIC_custom_attribute = 0x4E530002u,
+  SPZ_NIANTIC_chunk_index = 0x4E530003u,
 };
 
 struct SpzExtensionBase {
