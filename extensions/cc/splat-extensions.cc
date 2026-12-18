@@ -111,6 +111,11 @@ bool tryParseExtension(std::istream& is, std::vector<SpzParsedExtension>& out) {
         out.push_back({std::move(*rec), std::nullopt});
       return true;
     }
+    case SpzExtensionType::SPZ_NIANTIC_chunk_index:
+      // Describes the file's layout, not the cloud: loadSpzChunkIndex reads it, and a cloud saved
+      // again gets the index of its new layout, if any.
+      is.ignore(static_cast<std::streamsize>(byteLength));
+      return true;
     default:
       // Unknown type: skip payload and continue
       SpzLog("[SPZ WARNING] Unknown extension type 0x%08x (%u bytes) was skipped — loaded data may be incorrect",

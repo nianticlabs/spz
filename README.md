@@ -139,7 +139,7 @@ Bytes  (tbo+N*16)..end:   N independent ZSTD-compressed attribute streams
 
 `tbo` = `tocByteOffset` from the header. When no extensions are present, `tbo = 32`.
 
-Each TOC entry covers one core stream, in this order, omitting empty ones: positions, alphas, colors, scales, rotations, spherical harmonics (absent when `shDegree` is 0). Each stream's data is exactly one zstd frame, except that the **last** stream's zstd frame may be followed by extension frames (see [Extension frames](#extension-frames)). A stream's `compressedSize` covers all of its bytes; its `uncompressedSize` counts only its own zstd frame.
+Each TOC entry covers one core stream, in this order, omitting empty ones: positions, alphas, colors, scales, rotations, spherical harmonics (absent when `shDegree` is 0). Each stream's data is one or more zstd frames back to back: one frame in a plain file, one per chunk in a [chunked file](extensions/README.md#chunked-files). Readers MUST decode every frame of a stream and join the results, which is what zstd defines for concatenated frames ([RFC 8878 §3.1](https://www.rfc-editor.org/rfc/rfc8878#section-3.1)) and what `ZSTD_decompress` does; a reader that decodes only the first frame reads a chunked file wrongly. The **last** stream's zstd frames may be followed by extension frames (see [Extension frames](#extension-frames)). A stream's `compressedSize` covers all of its bytes; its `uncompressedSize` counts only its own zstd frames.
 
 #### Extension frames
 
@@ -152,7 +152,7 @@ Terms used below:
 [u32 magic = 0x184D2A53][u32 payloadSize][payload: exactly one zstd frame]
 ```
 
-Extension data too large for the plaintext zone is stored in extension frames, appended back to back with no gaps after the zstd frame of the last core stream. The extension record that owns the data lists its extension frames in order, giving each one's byte offset from the start of the last core stream's data (pointing at the magic), its `payloadSize`, and the payload's decompressed size. Joining the decompressed payloads in that order gives the extension's data. zstd decoders skip skippable frames, so decompressing the last stream as a whole yields exactly its core data: readers that don't know an extension load the file unchanged, and never decompress its extension frames.
+Extension data too large for the plaintext zone is stored in extension frames, appended back to back with no gaps after the zstd frames of the last core stream. The extension record that owns the data lists its extension frames in order, giving each one's byte offset from the start of the last core stream's data (pointing at the magic), its `payloadSize`, and the payload's decompressed size. Joining the decompressed payloads in that order gives the extension's data. zstd decoders skip skippable frames, so decompressing the last stream as a whole yields exactly its core data: readers that don't know an extension load the file unchanged, and never decompress its extension frames.
 
 Writers MUST:
 - keep every payload at most 2^32 - 1 bytes, the range of the u32 `payloadSize`. This is the only size limit: an extension's data may be any size, split across as many extension frames as it needs;
@@ -166,7 +166,7 @@ Readers that decode an extension frame MUST check, before allocating for it, tha
 - its magic is `0x184D2A53` and its `payloadSize` matches the record;
 - its payload is exactly one zstd frame, whose header records a decompressed size equal to the record's.
 
-Readers should also check that the extension frame starts after the core stream's own zstd frame (this needs that frame's compressed size, e.g. from `ZSTD_findFrameCompressedSize`), and MAY cap the total decoded extension data; this library drops data beyond 1024 times the file size, the same bound it applies to `numPoints`. An extension whose extension frames fail these checks is dropped; the core data still loads. Readers ignore skippable frames that no record they understand points at.
+Readers should also check that the extension frame starts after the core stream's first zstd frame (this needs that frame's compressed size, e.g. from `ZSTD_findFrameCompressedSize`), and MAY cap the total decoded extension data; this library drops data beyond 1024 times the file size, the same bound it applies to `numPoints`. An extension whose extension frames fail these checks is dropped; the core data still loads. Readers ignore skippable frames that no record they understand points at.
 
 Every reader, including ones that predate extension frames, still reads their bytes as part of the last core stream, so large extension data delays loading that stream. Consider a separate file for very large payloads.
 
