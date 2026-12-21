@@ -97,7 +97,7 @@ std::streamoff remainingBytes(std::istream& is);
 
 // ---- Extension frames: storing bulk data outside the extension zone ----
 // An extension frame is a zstd skippable frame (magic 0x184D2A53) whose payload is exactly one zstd
-// frame holding part of an extension's data, appended after the last core stream's own zstd frame
+// frame holding part of an extension's data, appended after the last core stream's own zstd frames
 // in an NGSP (v4) file (see "Extension frames" in README.md).
 
 // Location of one extension frame. frameOffset is relative to the start of the last core stream's
