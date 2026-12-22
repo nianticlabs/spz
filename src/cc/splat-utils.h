@@ -132,6 +132,10 @@ inline std::vector<uint8_t> &packedBuffer(PackedGaussians &p, SplatAttribute att
   return p.positions;  // unreachable
 }
 
+inline const std::vector<uint8_t> &packedBuffer(const PackedGaussians &p, SplatAttribute attr) {
+  return packedBuffer(const_cast<PackedGaussians &>(p), attr);
+}
+
 inline constexpr size_t floatCount(const PackedGaussians &p, SplatAttribute attr) {
   return floatsPerPoint(attr, p.shDegree) * static_cast<size_t>(p.numPoints);
 }

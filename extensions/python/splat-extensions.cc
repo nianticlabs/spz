@@ -19,6 +19,7 @@
 #include "extensions/cc/coordinate-system-adobe.h"
 #include "extensions/cc/georeference-niantic.h"
 #include "extensions/cc/custom-attribute-niantic.h"
+#include "extensions/cc/chunk-layout.h"
 #include "extensions/python/splat-extensions.h"
 
 namespace nb = nanobind;
@@ -35,6 +36,16 @@ FloatArray1D copyToNumpy(const std::vector<float>& values) {
     std::memcpy(data, values.data(), values.size() * sizeof(float));
     nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<float*>(p); });
     return FloatArray1D(data, {values.size()}, owner);
+}
+
+// Why chunk_spz or chunk_spz_as failed, naming the cause a caller can act on.
+std::string chunkFailure(const spz::PackedGaussians& packed) {
+    if (packed.numPoints == 0) return "Failed to load the SPZ bytes";
+    if (packed.version < 3) {
+        return "Chunked files need version 3 or 4 input and this is version " +
+               std::to_string(packed.version) + ": save it as version 4 first";
+    }
+    return "Failed to rewrite the SPZ bytes as a chunked file (the log has the reason)";
 }
 }  // namespace
 
@@ -150,6 +161,72 @@ void register_extensions(nb::module_& m) {
           "replace SPATIAL attributes with converted copies, so look it up again after converting.");
     m.def("is_known_ply_extension_element", &spz::isKnownPlyExtensionElement, nb::arg("element_name"),
           "Returns True if the PLY extra element name is handled by an extension.");
+    m.def("chunk_spz",
+          [](const nb::bytes& data, int32_t chunk_points) {
+              spz::UnpackOptions options;
+              options.customAttributes = std::nullopt;
+              spz::PackedGaussians packed = spz::loadSpzPacked(
+                  reinterpret_cast<const uint8_t*>(data.c_str()), data.size(), options);
+              const std::vector<int32_t> counts = spz::orderSpatially(&packed, chunk_points);
+              std::vector<uint8_t> output;
+              if (counts.empty() || !spz::saveSpzChunked(packed, counts, &output)) {
+                  throw std::runtime_error(chunkFailure(packed));
+              }
+              return nb::bytes(reinterpret_cast<const char*>(output.data()), output.size());
+          },
+          nb::arg("data"), nb::arg("chunk_points") = 65536,
+          "Rewrites version 3 or 4 SPZ bytes as a chunked version 4 file: the same packed points, "
+          "reordered into compact regions of space of chunk_points points, each core stream one "
+          "zstd frame per chunk, with an SPZ_NIANTIC_chunk_index record. A version 4 reader that "
+          "decodes every zstd frame of a stream, as this library does, loads the result whole. "
+          "Version 1 and 2 bytes are refused: save them as version 4 first.");
+    m.def("chunk_spz_as",
+          [](const nb::bytes& data, std::vector<uint32_t> order,
+             const std::vector<int32_t>& chunk_counts, const std::vector<uint8_t>& chunk_flags) {
+              spz::UnpackOptions options;
+              options.customAttributes = std::nullopt;
+              spz::PackedGaussians packed = spz::loadSpzPacked(
+                  reinterpret_cast<const uint8_t*>(data.c_str()), data.size(), options);
+              std::vector<uint8_t> output;
+              if (!spz::orderInChunks(&packed, std::move(order), chunk_counts) ||
+                  !spz::saveSpzChunked(packed, chunk_counts, &output, chunk_flags)) {
+                  throw std::runtime_error(chunkFailure(packed));
+              }
+              return nb::bytes(reinterpret_cast<const char*>(output.data()), output.size());
+          },
+          nb::arg("data"), nb::arg("order"), nb::arg("chunk_counts"),
+          nb::arg("chunk_flags") = std::vector<uint8_t>(),
+          "As chunk_spz, with the caller's chunks: chunk c holds the next chunk_counts[c] entries of "
+          "order, which names each point once by its index in data. Inside a chunk the points are "
+          "put in Z-order. chunk_flags, if given, sets each chunk's flags in the index: 0, or 2 for "
+          "a chunk of stragglers.");
+    m.def("load_chunk_index",
+          [](const nb::bytes& data) -> nb::object {
+              const std::optional<spz::SpzChunkIndex> index = spz::loadSpzChunkIndex(
+                  reinterpret_cast<const uint8_t*>(data.c_str()), data.size());
+              if (!index) return nb::none();
+              nb::list chunks;
+              for (const spz::SpzChunk& chunk : index->chunks) {
+                  nb::dict entry;
+                  entry["count"] = chunk.count;
+                  entry["min"] = chunk.min;
+                  entry["max"] = chunk.max;
+                  entry["flags"] = chunk.flags;
+                  entry["max_scale"] = chunk.maxScale;
+                  entry["sizes"] = chunk.sizes;
+                  chunks.append(entry);
+              }
+              nb::dict result;
+              result["num_streams"] = index->numStreams;
+              result["chunks"] = chunks;
+              return result;
+          },
+          nb::arg("data"),
+          "Returns the chunk index of version 4 SPZ bytes as a dict, or None when the file is not "
+          "chunked or its index doesn't describe its streams. data may be only the start of the "
+          "file, as long as it holds the header, the extension records and the table of contents. "
+          "flags come back as stored: an entry with bit 0 (NOT_CORE) set is not a chunk of the "
+          "core streams and must be left out of point counts and frame offsets.");
 }
 
 // Register extension-related properties for GaussianCloud

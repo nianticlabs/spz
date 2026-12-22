@@ -28,6 +28,7 @@ SOFTWARE.
 #include "splat-types.h"
 #include "zstd-batch.h"
 #ifdef SPZ_BUILD_EXTENSIONS
+#include "chunk-layout.h"
 #include "extension-frames.h"
 #include "splat-extensions.h"
 #endif
@@ -762,7 +763,7 @@ PackedGaussians loadPackedGaussiansFromNgsp(const uint8_t *data, size_t size,
     SpzLog("[SPZ ERROR] loadSpzPacked: stream count mismatch");
     return {};
   }
-  // Any extension frames follow the last core stream's zstd frame; decompressing the stream whole,
+  // Any extension frames follow the last core stream's zstd frames; decompressing the stream whole,
   // as readers that predate extension frames do, skips them.
   std::vector<DecompressTask> tasks;
   for (size_t i = 0; i < dests.size(); i++) {
@@ -910,22 +911,37 @@ PackedGaussians deserializePackedGaussians(std::istream &in) {
   return result;
 }
 
-// The non-empty core streams, in the order loaders expect (SH is empty at degree 0).
-std::vector<ByteSpan> coreStreams(PackedGaussians &packed) {
-  std::vector<ByteSpan> streams;
+// The non-empty core streams, in the order loaders expect (SH is empty at degree 0), stream after
+// stream, each cut into one span per entry of frameRows, holding that many points. An empty
+// frameRows keeps each stream whole.
+std::vector<ByteSpan> coreFrames(const PackedGaussians &packed,
+                                 const std::vector<int32_t> &frameRows) {
+  std::vector<ByteSpan> frames;
   for (auto attr : kAllSplatAttributes) {
     const auto &v = packedBuffer(packed, attr);
-    if (!v.empty()) streams.push_back({v.data(), v.size()});
+    if (v.empty()) continue;
+    if (frameRows.empty()) {
+      frames.push_back({v.data(), v.size()});
+      continue;
+    }
+    const size_t stride = v.size() / static_cast<size_t>(packed.numPoints);
+    size_t offset = 0;
+    for (int32_t rows : frameRows) {
+      frames.push_back({v.data() + offset, static_cast<size_t>(rows) * stride});
+      offset += static_cast<size_t>(rows) * stride;
+    }
   }
-  return streams;
+  return frames;
 }
 
-// Writes [header][extension zone][TOC][core streams]. The last core stream's TOC entry also counts
-// the hostExtraBytes of extension frames the caller appends right after it. Returns false if the
-// extension zone doesn't fit the header's 32-bit TOC offset. Precondition: uncompressed[i] is the
-// source of compressed[i] for every core stream (it may hold more entries after them).
+// Writes [header][extension zone][TOC][core streams]. Each core stream is framesPerStream zstd
+// frames back to back, which readers decompress as one. The last core stream's TOC entry also
+// counts the hostExtraBytes of extension frames the caller appends right after it. Returns false
+// if the extension zone doesn't fit the header's 32-bit TOC offset. Preconditions: compressed holds
+// framesPerStream frames per core stream, stream after stream; uncompressed[i] is the source of
+// compressed[i] (it may hold more entries after them).
 bool writeNgsp(const PackedGaussians &packed, uint32_t version, const std::string &extensionZone,
-               const std::vector<std::vector<uint8_t>> &compressed,
+               const std::vector<std::vector<uint8_t>> &compressed, size_t framesPerStream,
                const std::vector<ByteSpan> &uncompressed,
                uint64_t hostExtraBytes, std::vector<uint8_t> *out) {
   const uint64_t tocByteOffset = sizeof(NgspFileHeader) + extensionZone.size();
@@ -933,7 +949,7 @@ bool writeNgsp(const PackedGaussians &packed, uint32_t version, const std::strin
     SpzLog("[SPZ ERROR] saveSpz: extension records exceed the 4 GiB extension zone");
     return false;
   }
-  const size_t numStreams = compressed.size();
+  const size_t numStreams = compressed.size() / framesPerStream;
   NgspFileHeader header;
   header.version        = version;
   header.numPoints      = packed.numPoints;
@@ -952,8 +968,12 @@ bool writeNgsp(const PackedGaussians &packed, uint32_t version, const std::strin
   std::memcpy(buf, &header, sizeof(header));
   std::memcpy(buf + sizeof(NgspFileHeader), extensionZone.data(), extensionZone.size());
   for (size_t i = 0; i < numStreams; i++) {
-    const uint64_t cs = compressed[i].size() + (i + 1 == numStreams ? hostExtraBytes : 0);
-    const uint64_t us = uncompressed[i].size;
+    uint64_t cs = i + 1 == numStreams ? hostExtraBytes : 0;
+    uint64_t us = 0;
+    for (size_t f = i * framesPerStream; f < (i + 1) * framesPerStream; f++) {
+      cs += compressed[f].size();
+      us += uncompressed[f].size;
+    }
     const size_t e = tocByteOffset + i * kTocEntryBytes;
     std::memcpy(buf + e, &cs, sizeof(cs));
     std::memcpy(buf + e + sizeof(cs), &us, sizeof(us));
@@ -964,19 +984,14 @@ bool writeNgsp(const PackedGaussians &packed, uint32_t version, const std::strin
   return true;
 }
 
-bool saveSpz(const GaussianCloud &g, const PackOptions &o, std::vector<uint8_t> *out) {
-#ifdef SPZ_BUILD_EXTENSIONS
-  if (!allExtensionsValid(g.extensions)) {
-    SpzLog("[SPZ ERROR] saveSpz: invalid extension, nothing saved");
-    return false;
-  }
-#endif
-  PackedGaussians packed = packGaussians(g, o);
-
-  if (g.numPoints > 0 && packed.numPoints == 0) {
-    return false;
-  }
-
+// Saves packed in the given format version. In a version 4 file, each core stream is one zstd
+// frame per entry of frameRows, holding that many points, and frameFlags gives the chunk index's
+// flags for each; an empty frameRows writes each stream as a single frame. Precondition: frameRows
+// is empty or sums to packed.numPoints, and frameFlags is empty or as long as frameRows.
+bool savePacked(const PackedGaussians &packed, uint32_t version,
+                const std::vector<int32_t> &frameRows,
+                [[maybe_unused]] const std::vector<uint8_t> &frameFlags,
+                std::vector<uint8_t> *out) {
 #ifdef SPZ_BUILD_EXTENSIONS
   std::optional<ExtensionFrameEncoder> extensions =
     ExtensionFrameEncoder::plan(packed.extensions, packed.numPoints);
@@ -985,7 +1000,7 @@ bool saveSpz(const GaussianCloud &g, const PackOptions &o, std::vector<uint8_t> 
   }
 #endif
 
-  if (o.version < MIN_ZSTD_SPZ_HEADER_VERSION) {
+  if (version < MIN_ZSTD_SPZ_HEADER_VERSION) {
 #ifdef SPZ_BUILD_EXTENSIONS
     if (extensions->hasFrames()) {
       SpzLog("[SPZ ERROR] saveSpz: extension frame data requires SPZ version %d or later",
@@ -1000,10 +1015,11 @@ bool saveSpz(const GaussianCloud &g, const PackOptions &o, std::vector<uint8_t> 
     return compressGzipped(reinterpret_cast<const uint8_t *>(data.data()), data.size(), out);
   }
 
-  std::vector<ByteSpan> srcs = coreStreams(packed);
+  std::vector<ByteSpan> srcs = coreFrames(packed, frameRows);
+  const size_t framesPerStream = std::max<size_t>(1, frameRows.size());
 #ifdef SPZ_BUILD_EXTENSIONS
-  const size_t numCoreStreams = srcs.size();
-  if (extensions->hasFrames() && numCoreStreams == 0) {
+  const size_t numCoreFrames = srcs.size();
+  if (extensions->hasFrames() && numCoreFrames == 0) {
     SpzLog("[SPZ ERROR] saveSpz: extension frame data requires at least one point");
     return false;
   }
@@ -1019,16 +1035,31 @@ bool saveSpz(const GaussianCloud &g, const PackOptions &o, std::vector<uint8_t> 
   std::string extensionZone;
   uint64_t hostExtraBytes = 0;
 #ifdef SPZ_BUILD_EXTENSIONS
-  const auto firstFrame = compressed.begin() + static_cast<std::ptrdiff_t>(numCoreStreams);
+  const auto firstFrame = compressed.begin() + static_cast<std::ptrdiff_t>(numCoreFrames);
   const std::vector<std::vector<uint8_t>> frames(std::make_move_iterator(firstFrame),
                                                  std::make_move_iterator(compressed.end()));
   compressed.erase(firstFrame, compressed.end());
-  const uint64_t hostCoreBytes = numCoreStreams > 0 ? compressed.back().size() : 0;
-  extensionZone = extensions->writeRecords(frames, hostCoreBytes);
+  // Extension frames follow every zstd frame of the last core stream.
+  uint64_t hostCoreBytes = 0;
+  for (size_t f = numCoreFrames - std::min(numCoreFrames, framesPerStream); f < numCoreFrames; f++) {
+    hostCoreBytes += compressed[f].size();
+  }
+  if (!frameRows.empty()) {
+    // The index goes first, so a reader finds it at the start of the zone.
+    const std::optional<SpzChunkIndex> index =
+      flatChunkIndex(packed.positions.data(), packed.scales.data(), frameRows, frameFlags,
+                     compressed);
+    if (!index) {
+      return false;
+    }
+    extensionZone = chunkIndexRecord(*index);
+  }
+  extensionZone += extensions->writeRecords(frames, hostCoreBytes);
   hostExtraBytes = skippableFramesBytes(frames);
 #endif
 
-  if (!writeNgsp(packed, o.version, extensionZone, compressed, srcs, hostExtraBytes, out)) {
+  if (!writeNgsp(packed, version, extensionZone, compressed, framesPerStream, srcs, hostExtraBytes,
+                 out)) {
     return false;
   }
 #ifdef SPZ_BUILD_EXTENSIONS
@@ -1036,6 +1067,121 @@ bool saveSpz(const GaussianCloud &g, const PackOptions &o, std::vector<uint8_t> 
 #endif
   return true;
 }
+
+bool saveSpz(const GaussianCloud &g, const PackOptions &o, std::vector<uint8_t> *out) {
+#ifdef SPZ_BUILD_EXTENSIONS
+  if (!allExtensionsValid(g.extensions)) {
+    SpzLog("[SPZ ERROR] saveSpz: invalid extension, nothing saved");
+    return false;
+  }
+#endif
+  PackedGaussians packed = packGaussians(g, o);
+
+  if (g.numPoints > 0 && packed.numPoints == 0) {
+    return false;
+  }
+  return savePacked(packed, o.version, {}, {}, out);
+}
+
+#ifdef SPZ_BUILD_EXTENSIONS
+bool saveSpzChunked(const PackedGaussians &packed, const std::vector<int32_t> &chunkCounts,
+                    std::vector<uint8_t> *out, const std::vector<uint8_t> &chunkFlags) {
+  const size_t numPoints = static_cast<size_t>(std::max(packed.numPoints, 0));
+  uint64_t total = 0;  // 64 bits: the counts can pass 2^32 where size_t is 32 bits (WASM)
+  for (int32_t count : chunkCounts) {
+    if (count <= 0) {
+      SpzLog("[SPZ ERROR] saveSpzChunked: every chunk needs at least one point");
+      return false;
+    }
+    total += static_cast<uint64_t>(count);
+  }
+  // Version 3 packs points as version 4 does, so its clouds are saved as they are.
+  // Sizes are checked in size_t: clouds past 238M points overflow 32-bit byte counts.
+  if (packed.version < 3 || packed.version > LATEST_SPZ_HEADER_VERSION) {
+    SpzLog("[SPZ ERROR] saveSpzChunked: needs a version 3 or 4 cloud, and this one is version %d",
+           static_cast<int>(packed.version));
+    return false;
+  }
+  if (numPoints == 0 || total != numPoints ||
+      packed.positions.size() != numPoints * 9 || packed.alphas.size() != numPoints ||
+      packed.colors.size() != numPoints * 3 || packed.scales.size() != numPoints * 3 ||
+      packed.rotations.size() != numPoints * 4 ||
+      packed.sh.size() != numPoints * static_cast<size_t>(dimForDegree(packed.shDegree)) * 3) {
+    SpzLog("[SPZ ERROR] saveSpzChunked: the cloud's buffers and chunk counts must match its %zu "
+           "points", numPoints);
+    return false;
+  }
+  if (!chunkFlags.empty() &&
+      (chunkFlags.size() != chunkCounts.size() ||
+       std::any_of(chunkFlags.begin(), chunkFlags.end(),
+                   [](uint8_t flags) { return flags & ~SpzChunkIndex::kFlagStragglers; }))) {
+    SpzLog("[SPZ ERROR] saveSpzChunked: chunk flags must be one per chunk, each 0 or stragglers");
+    return false;
+  }
+  if (!chunksAreInZOrder(packed, chunkCounts)) {
+    SpzLog("[SPZ ERROR] saveSpzChunked: the points of a chunk must be in Z-order; arrange them "
+           "with orderInChunks or orderSpatially");
+    return false;
+  }
+  if (!allExtensionsValid(packed.extensions)) {
+    SpzLog("[SPZ ERROR] saveSpzChunked: invalid extension, nothing saved");
+    return false;
+  }
+  return savePacked(packed, LATEST_SPZ_HEADER_VERSION, chunkCounts, chunkFlags, out);
+}
+
+bool saveSpzChunked(const PackedGaussians &packed, const std::vector<int32_t> &chunkCounts,
+                    const std::string &filename, const std::vector<uint8_t> &chunkFlags) {
+  std::vector<uint8_t> data;
+  if (!saveSpzChunked(packed, chunkCounts, &data, chunkFlags)) {
+    return false;
+  }
+  std::ofstream out(filename, std::ios::binary | std::ios::out);
+  out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+  out.close();
+  return out.good();
+}
+
+std::optional<SpzChunkIndex> loadSpzChunkIndex(const uint8_t *data, size_t size) {
+  NgspFileHeader header;
+  if (size < sizeof(header)) return std::nullopt;
+  std::memcpy(&header, data, sizeof(header));
+  const uint64_t tocEnd = uint64_t{header.tocByteOffset} + uint64_t{header.numStreams} * kTocEntryBytes;
+  if (header.magic != NGSP_MAGIC || header.version != LATEST_SPZ_HEADER_VERSION ||
+      !hasExtensionZone(header, size) || tocEnd > size) {
+    return std::nullopt;
+  }
+  std::optional<SpzChunkIndex> index = findChunkIndex(
+    data + sizeof(header), header.tocByteOffset - sizeof(header));
+  if (!index) return std::nullopt;
+
+  // Core chunks, in order, must account for every point and every stream's frames; after them the
+  // last stream may hold extension frames. An index that fails this describes another layout
+  // (e.g. a tool rewrote the streams and kept the record), so it is ignored.
+  uint64_t points = 0;
+  std::vector<uint64_t> streamBytes(header.numStreams, 0);
+  for (const SpzChunk &chunk : index->chunks) {
+    if (chunk.flags & SpzChunkIndex::kFlagNotCore) continue;
+    points += chunk.count;
+    for (size_t s = 0; s < chunk.sizes.size() && s < streamBytes.size(); s++) {
+      streamBytes[s] += chunk.sizes[s];
+    }
+  }
+  bool matches = index->numStreams == header.numStreams && points == header.numPoints;
+  for (size_t s = 0; matches && s < streamBytes.size(); s++) {
+    uint64_t compressedSize = 0;
+    std::memcpy(&compressedSize, data + header.tocByteOffset + s * kTocEntryBytes,
+                sizeof(compressedSize));
+    matches = s + 1 == streamBytes.size() ? streamBytes[s] <= compressedSize
+                                          : streamBytes[s] == compressedSize;
+  }
+  if (!matches) {
+    SpzLog("[SPZ WARNING] loadSpzChunkIndex: the chunk index doesn't match the file's streams");
+    return std::nullopt;
+  }
+  return index;
+}
+#endif
 
 PackedGaussians loadSpzPacked(const uint8_t *data, size_t size, const UnpackOptions &options) {
   uint32_t magic = 0;

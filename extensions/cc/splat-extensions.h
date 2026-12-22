@@ -55,6 +55,7 @@ enum class SpzExtensionType : uint32_t {
   SPZ_ADOBE_coordinate_system = 0xADBE0003u,
   SPZ_NIANTIC_georeference = 0x4E530001u,
   SPZ_NIANTIC_custom_attribute = 0x4E530002u,
+  SPZ_NIANTIC_chunk_index = 0x4E530003u,
 };
 
 struct SpzExtensionBase {
@@ -96,7 +97,7 @@ std::streamoff remainingBytes(std::istream& is);
 
 // ---- Extension frames: storing bulk data outside the extension zone ----
 // An extension frame is a zstd skippable frame (magic 0x184D2A53) whose payload is exactly one zstd
-// frame holding part of an extension's data, appended after the last core stream's own zstd frame
+// frame holding part of an extension's data, appended after the last core stream's own zstd frames
 // in an NGSP (v4) file (see "Extension frames" in README.md).
 
 // Location of one extension frame. frameOffset is relative to the start of the last core stream's

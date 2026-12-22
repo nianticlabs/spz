@@ -33,6 +33,7 @@ SOFTWARE.
 
 #include "splat-types.h"
 #ifdef SPZ_BUILD_EXTENSIONS
+#include "chunk-index-niantic.h"
 #include "splat-extensions.h"
 #endif
 
@@ -182,6 +183,28 @@ PackedGaussians loadSpzPacked(const uint8_t *data, size_t size, const UnpackOpti
 // Saves Gaussian splat in packed format to a file
 bool saveSpz(
   const GaussianCloud &gaussians, const PackOptions &options, const std::string &filename);
+
+#ifdef SPZ_BUILD_EXTENSIONS
+// Saves a version 3 or 4 cloud as a chunked version 4 file, without repacking it: chunk i is the
+// next chunkCounts[i] points, each core stream is one zstd frame per chunk, and an
+// SPZ_NIANTIC_chunk_index record lists the chunks' boxes and frames. A version 4 reader that
+// decodes every zstd frame of a stream, as this library does, loads the file as an ordinary one.
+// The counts must be positive and sum to packed.numPoints, and the
+// points of each chunk must be in Z-order: arrange them with orderSpatially or orderInChunks
+// (chunk-layout.h). chunkFlags, if not empty, gives each chunk's flags in the index: 0 or
+// SpzChunkIndex::kFlagStragglers.
+bool saveSpzChunked(const PackedGaussians &packed, const std::vector<int32_t> &chunkCounts,
+                    std::vector<uint8_t> *output, const std::vector<uint8_t> &chunkFlags = {});
+bool saveSpzChunked(const PackedGaussians &packed, const std::vector<int32_t> &chunkCounts,
+                    const std::string &filename, const std::vector<uint8_t> &chunkFlags = {});
+
+// Reads the chunk index of a version 4 file from its first bytes: data must hold the header, the
+// extension zone and the TOC (tocByteOffset + 16 * numStreams bytes, both in the 32-byte header),
+// and need not hold the streams. Returns std::nullopt if the file isn't chunked, if data is
+// shorter than that, or (after logging) if its index doesn't match its streams; load it whole
+// then.
+std::optional<SpzChunkIndex> loadSpzChunkIndex(const uint8_t *data, size_t size);
+#endif
 
 // Loads Gaussian splat from a file in packed format
 GaussianCloud loadSpz(const std::string &filename, const UnpackOptions &o);

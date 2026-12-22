@@ -96,8 +96,12 @@ if(SPZ_BUILD_EXTENSIONS)
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/custom-attribute-niantic.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/extension-frames.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/quantized-planes.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/chunk-index-niantic.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/chunk-layout.cc"
   )
   list(APPEND spz_headers
+    "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/chunk-index-niantic.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/chunk-layout.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/splat-extensions.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/safe-orbit-camera-adobe.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/cc/coordinate-system-adobe.h"
@@ -290,6 +294,19 @@ if(SPZ_BUILD_TOOLS)
   install(TARGETS ply_to_spz spz_to_ply spz_info
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   )
+
+  if(SPZ_BUILD_EXTENSIONS)
+    add_executable(spz_chunk cli_tools/src/spz_chunk.cpp)
+    target_link_libraries(spz_chunk PRIVATE spz)
+    target_include_directories(spz_chunk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set_target_properties(spz_chunk PROPERTIES
+      CXX_STANDARD ${SPZ_CXX}
+      CXX_STANDARD_REQUIRED ON
+    )
+    install(TARGETS spz_chunk
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+  endif()
 endif()
 
 # --- Python Bindings (nanobind) ---
