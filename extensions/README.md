@@ -266,7 +266,17 @@ Extension frames exist only in version 4 files: `saveSpz` refuses older versions
 
 - <a id="chunked-files"></a>**SPZ_NIANTIC_chunk_index** (`0x4E530003`) — The index of a chunked file: a version 4 file whose points are grouped into chunks that can each be read on their own, with HTTP range requests, from one `.spz`. Implemented in `extensions/cc/chunk-index-niantic.h` and `chunk-index-niantic.cc`; `chunk-layout.h` orders a cloud's points into chunks.
 
-  **A chunked file.** A chunk is a run of consecutive points. Every core stream is one zstd frame per chunk, in chunk order, so a chunk's frame in a stream decodes to that stream's rows of the chunk's points. Apart from the header's extension flag and `tocByteOffset`, which the index record moves, and each stream's `compressedSize`, nothing differs from a plain file of the same points in the same order: `numPoints`, `numStreams`, each `uncompressedSize` and the decoded streams are identical.
+  **A chunked file.** A plain version 4 file stores each attribute as its own stream (positions, alphas, colors, scales, rotations, and spherical harmonics unless `shDegree` is 0), compressed as one zstd frame that covers all points. A chunked file groups the points into chunks, each a run of consecutive points, and compresses every stream as one zstd frame per chunk instead, back to back in chunk order:
+
+  ```
+  positions:  [chunk 0][chunk 1][chunk 2] ...
+  alphas:     [chunk 0][chunk 1][chunk 2] ...
+  ...
+  ```
+
+  The frame of chunk `c` in a stream holds that attribute for the points of chunk `c` and nothing else, so a reader gets a chunk by fetching and decoding one frame from each stream.
+
+  Apart from the header's extension flag and `tocByteOffset`, which the index record moves, and each stream's `compressedSize`, nothing differs from a plain file of the same points in the same order: `numPoints`, `numStreams`, each `uncompressedSize` and the decoded streams are identical.
 
   **Readers that don't know the index** load the file whole, provided they decode every zstd frame of a stream, as the [core format](../README.md) requires. This library does, with or without extension support; a build without it logs the "extension support is disabled" warning above, which is harmless here. A reader built on a zstd call that stops after the first frame reads only the first chunk or fails. Such calls exist: Node 22's `zlib.zstdDecompressSync` and the `compression.zstd.ZstdDecompressor.decompress` method of Python 3.14 and later both return the first frame only, without an error.
 
