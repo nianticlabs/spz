@@ -40,7 +40,7 @@ A CMake build system is provided for convenience.
 
 ### Typescript
 
-To build the Typescript interface through Web-Assembly (WASM), an Emscripten environment needs to be setup before compilation. One may install the Emscripten SDK following the instructions [here](https://emscripten.org/docs/getting_started/downloads.html).
+To build the Typescript interface through Web-Assembly (WASM), an Emscripten environment needs to be set up before compilation. One may install the Emscripten SDK following the instructions [here](https://emscripten.org/docs/getting_started/downloads.html).
 
 Under an emscripten environment, the Makefile can be generated through:
 ```
@@ -87,8 +87,8 @@ Saves a cloud of Gaussians in `.spz` format to a file
 ---
 
 ```
-GaussianCloud loadSpz(const std::vector<uint8_t> &data, const UnpackOptions &opti
-ons);
+GaussianCloud loadSpz(const std::vector<uint8_t> &data, const UnpackOptions
+&options);
 ```
 
 Loads a cloud of Gaussians from bytes in `.spz` format.
