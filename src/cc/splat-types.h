@@ -378,7 +378,7 @@ inline std::vector<SpzExtensionBasePtr> convertExtensionCoordinates(
 //   - xyzw quaternion
 //   - alpha (before sigmoid activation, compute sigmoid(a) to get alpha value between 0 and 1)
 //   - rgb color (as SH DC component, compute 0.5 + 0.282095 * x to get color value between 0 and 1)
-//   - 0 to 71 spherical harmonics coefficients (see comment below)
+//   - 0 to 72 spherical harmonics coefficients (see comment below)
 struct GaussianCloud {
   // Total number of points (gaussians) in this splat.
   int32_t numPoints = 0;
@@ -495,7 +495,7 @@ struct GaussianCloud {
   }
 
   // Rotates the GaussianCloud by 180 degrees about the x axis (converts from RUB to RDF coordinates
-  // and vice versa. This is performed in-place.
+  // and vice versa). This is performed in-place.
   void rotate180DegAboutX() { convertCoordinates(CoordinateSystem::RUB, CoordinateSystem::RDF); }
 
   float medianVolume() const {

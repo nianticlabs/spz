@@ -327,7 +327,7 @@ PackedGaussians packGaussians(const GaussianCloud &g, const PackOptions &o) {
   const size_t numPointsSizeT = static_cast<size_t>(numPoints);
   const int32_t shDim = dimForDegree(g.shDegree);
   if (o.version < 3 && g.shDegree > 3) {
-    SpzLog("[SPZ WARNING] SPZ with SH degrees %d will not be loadable in a legacy loader of version %d",
+    SpzLog("[SPZ WARNING] SPZ with SH degree %d will not be loadable in a legacy loader of version %d",
         g.shDegree, o.version);
   }
 #ifdef SPZ_BUILD_EXTENSIONS
@@ -1490,7 +1490,7 @@ bool saveSplatToPly(const GaussianCloud &data, const PackOptions &o, const std::
       values[outIdx++] = data.colors[i3 + 1];
       values[outIdx++] = data.colors[i3 + 2];
       // Spherical harmonics: Interleave so the coefficients are the fastest-changing axis and
-      // the channel (r, g, b) is slower-changing axis.
+      // the channel (r, g, b) is the slower-changing axis.
       for (int64_t k = 0; k < 3; k++) {
         for (int64_t j = 0; j < shDim; j++) {
           values[outIdx + j] = data.sh[(i * shDim + j) * 3 + k];

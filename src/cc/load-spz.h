@@ -71,7 +71,7 @@ constexpr int LATEST_SPZ_HEADER_VERSION = 4;
 // Minimum version of the ZSTD-compressed SPZ format.
 constexpr int MIN_ZSTD_SPZ_HEADER_VERSION = 4;
 
-// Minimum version of that uses SmallestThree quaternions.
+// Minimum version that uses SmallestThree quaternions.
 constexpr int MIN_SMALLEST_THREE_QUATERNIONS_VERSION = 3;
 
 // NGSP Magic Number used for spz file identification.

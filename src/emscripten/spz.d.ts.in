@@ -46,7 +46,7 @@ export enum CoordinateSystem {
 }
 
 /**
- * Identifies one of the six per-point attributes in a SPZ splat.
+ * Identifies one of the six per-point attributes in an SPZ splat.
  *
  * Declared as a namespace + union type (rather than `enum`) so the integer
  * codes match exactly what the WASM module delivers to streaming `onChunk`

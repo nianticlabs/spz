@@ -120,7 +120,7 @@ To add a new extension type in the C++ codebase:
    ```cpp
    enum class SpzExtensionType : uint32_t {
      SPZ_ADOBE_safe_orbit_camera = 0xADBE0002u,
-     SPZ_MYVENDOR_my_extension    = 0xXXXX0001u,  // your vendor ID and ID
+     SPZ_MYVENDOR_my_extension    = 0xXXXX0001u,  // your vendor ID and extension ID
    };
    ```
 
